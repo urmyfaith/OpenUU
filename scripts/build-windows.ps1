@@ -64,9 +64,48 @@ Write-Host "==> 2/5 Building openuu_win_media.dll (Media Foundation & DXGI/DWM h
 $cppSrc = Join-Path $RootDir "apps\windows\native\openuu_win_media.cpp"
 $mediaDllOut = Join-Path $nativeOutDir "openuu_win_media.dll"
 
+# Visual Studio only exposes cl.exe inside its own developer prompt, so a plain
+# PowerShell / CI shell never sees it. Use vswhere + VsDevCmd.bat to import the
+# MSVC toolchain environment on demand.
+function Import-MsvcEnvironment {
+    param([string]$Arch = "x64")
+
+    if (Get-Command "cl.exe" -ErrorAction SilentlyContinue) { return $true }
+
+    $vswhere = @(
+        "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe",
+        "$env:ProgramFiles\Microsoft Visual Studio\Installer\vswhere.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $vswhere) { return $false }
+
+    $installPath = & $vswhere -latest -products * `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath 2>$null | Select-Object -First 1
+    if (-not $installPath) { return $false }
+    $installPath = $installPath.Trim()
+
+    $vsDevCmd = Join-Path $installPath "Common7\Tools\VsDevCmd.bat"
+    if (-not (Test-Path $vsDevCmd)) { return $false }
+
+    Write-Host "==> Initializing MSVC environment from: $installPath"
+    $envDump = & cmd.exe /c "`"$vsDevCmd`" -arch=$Arch -host_arch=x64 -no_logo >nul 2>&1 && set"
+    foreach ($line in $envDump) {
+        $eq = $line.IndexOf("=")
+        if ($eq -gt 0) {
+            [Environment]::SetEnvironmentVariable($line.Substring(0, $eq), $line.Substring($eq + 1))
+        }
+    }
+    return [bool](Get-Command "cl.exe" -ErrorAction SilentlyContinue)
+}
+
 $mingwClang = Get-Command "x86_64-w64-mingw32-clang++.exe" -ErrorAction SilentlyContinue
 $clang = Get-Command "clang++.exe" -ErrorAction SilentlyContinue
 $msvcCl = Get-Command "cl.exe" -ErrorAction SilentlyContinue
+
+# Fall back to an installed Visual Studio when no compiler is on PATH yet.
+if (-not $mingwClang -and -not $clang -and -not $msvcCl -and (Import-MsvcEnvironment)) {
+    $msvcCl = Get-Command "cl.exe" -ErrorAction SilentlyContinue
+}
 
 if ($mingwClang) {
     & $mingwClang.Source -O3 -std=c++17 -shared -DUNICODE -D_UNICODE `
@@ -76,12 +115,19 @@ if ($mingwClang) {
     if ($LASTEXITCODE -ne 0) { throw "x86_64-w64-mingw32-clang++ failed with exit code $LASTEXITCODE" }
 }
 elseif ($msvcCl) {
+    Write-Host "==> Using MSVC: $($msvcCl.Source)"
     Push-Location $nativeOutDir
     try {
-        & $msvcCl.Source /nologo /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /LD $cppSrc `
+        # /MT keeps the C/C++ runtime static so the DLL ships without requiring
+        # the VC++ Redistributable (the .NET publish output does not carry it).
+        & $msvcCl.Source /nologo /O2 /EHsc /std:c++17 /utf-8 /MT /DUNICODE /D_UNICODE /LD $cppSrc `
             /Fe:$mediaDllOut `
             mfplat.lib mf.lib mfuuid.lib d3d11.lib dxgi.lib dwmapi.lib gdi32.lib user32.lib ole32.lib oleaut32.lib strmiids.lib winmm.lib uuid.lib
         if ($LASTEXITCODE -ne 0) { throw "MSVC cl.exe failed with exit code $LASTEXITCODE" }
+        Remove-Item -Force -ErrorAction SilentlyContinue `
+            (Join-Path $nativeOutDir "openuu_win_media.obj"),
+            (Join-Path $nativeOutDir "openuu_win_media.lib"),
+            (Join-Path $nativeOutDir "openuu_win_media.exp")
     }
     finally {
         Pop-Location
@@ -94,7 +140,7 @@ elseif ($clang) {
     if ($LASTEXITCODE -ne 0) { throw "clang++ failed with exit code $LASTEXITCODE" }
 }
 else {
-    throw "No C++17 compiler found (install LLVM-MinGW or Visual Studio Build Tools)."
+    throw "No C++17 compiler found (install LLVM-MinGW, or Visual Studio with the 'Desktop development with C++' workload)."
 }
 
 $csprojPath = Join-Path $RootDir "apps\windows\OpenUUApp\OpenUUApp.csproj"
