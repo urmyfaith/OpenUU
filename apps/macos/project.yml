@@ -1,0 +1,143 @@
+# XcodeGen spec for the OpenUU macOS app.
+#
+# This file exists so the app can be run and stepped through in Xcode.
+# Package.swift + scripts/build-macos.sh remain the source of truth for the
+# shipping build; keep the two in sync when linker flags or frameworks change.
+#
+# Generate (also builds libopenuu_core.a first):
+#   ./scripts/open-xcode.sh
+#
+# Or by hand:
+#   cd apps/macos
+#   OPENUU_VERSION=$(tr -d '[:space:]' < ../../VERSION) OPENUU_BUILD=1 xcodegen generate
+#
+# Requirements: xcodegen  ->  brew install xcodegen
+
+name: OpenUU
+
+options:
+  createIntermediateGroups: true
+  minimumXcodeGenVersion: "2.38"
+  deploymentTarget:
+    macOS: "14.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MARKETING_VERSION: ${OPENUU_VERSION}
+    CURRENT_PROJECT_VERSION: ${OPENUU_BUILD}
+
+    # 本机调试要捕获窗口、注入事件、读 Dock 图标，不能开沙盒和 Hardened Runtime
+    ENABLE_APP_SANDBOX: "NO"
+    ENABLE_HARDENED_RUNTIME: "NO"
+    # Xcode 15+ 默认把 Run Script 关进沙箱，preBuild 就写不进 ../../target
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+
+    # C shim: 让 `import COpenUUCore` 继续指向 crates/openuu-core/include/openuu_core.h
+    SWIFT_INCLUDE_PATHS: $(SRCROOT)/Sources/COpenUUCore
+    OTHER_LDFLAGS: -lopenuu_core
+    LIBRARY_SEARCH_PATHS:
+      - $(SRCROOT)/../../target/debug
+      - $(SRCROOT)/../../target/release
+
+    # 默认 ad-hoc 签名，任何机器都能直接编过；代价是每次重编 TCC 授权会重置。
+    # 要让屏幕录制/辅助功能授权保留下来，改成自己的 Team：
+    #   CODE_SIGN_IDENTITY: Apple Development
+    #   DEVELOPMENT_TEAM: ABCDE12345
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    PROVISIONING_PROFILE_SPECIFIER: ""
+
+targets:
+  OpenUU:
+    type: application
+    platform: macOS
+
+    sources:
+      - path: Sources/OpenUUApp
+      # 只需要被工程索引，实际通过 modulemap 提供给 Swift，不参与编译
+      - path: Sources/COpenUUCore
+        buildPhase: none
+      # AppIcon.icns / AppIcon.png / BrandMark.png 平铺进 Contents/Resources，
+      # 和 build-macos.sh 的打包结果一致（IconCompositor 靠 Bundle.main 取 BrandMark）
+      - path: Resources
+        buildPhase: resources
+
+    settings:
+      base:
+        PRODUCT_NAME: OpenUU
+        PRODUCT_BUNDLE_IDENTIFIER: ren.onekb.openuu
+        INFOPLIST_FILE: Support/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+
+    configs:
+      Debug:
+        ONLY_ACTIVE_ARCH: YES
+        SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+      Release:
+        ONLY_ACTIVE_ARCH: NO
+
+    dependencies:
+      - sdk: ScreenCaptureKit.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
+      - sdk: AppKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: Security.framework
+      - sdk: ServiceManagement.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: IOKit.framework
+
+    preBuildScripts:
+      - name: Build libopenuu_core.a
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          if [ "${OPENUU_SKIP_RUST_BUILD:-0}" = "1" ]; then
+            echo "note: OPENUU_SKIP_RUST_BUILD=1, reusing the existing libopenuu_core.a"
+            exit 0
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          ROOT="$SRCROOT/../.."
+
+          # Debug 用 dev profile（能单步进 Rust 源码），Release 出双架构交给 lipo
+          if [ "${CONFIGURATION:-Debug}" = "Debug" ]; then
+            ARCH="${ARCHS%% *}"
+            case "$ARCH" in
+              arm64)  RUST_TARGET="aarch64-apple-darwin" ;;
+              x86_64) RUST_TARGET="x86_64-apple-darwin" ;;
+              *) echo "error: unsupported ARCHS='$ARCHS'" >&2; exit 1 ;;
+            esac
+            cargo build --manifest-path "$ROOT/Cargo.toml" -p openuu-core --lib --profile dev --target "$RUST_TARGET"
+            mkdir -p "$ROOT/target/debug"
+            cp -f "$ROOT/target/$RUST_TARGET/debug/libopenuu_core.a" "$ROOT/target/debug/libopenuu_core.a"
+            echo "libopenuu_core.a -> target/debug ($RUST_TARGET, dev)"
+          else
+            for T in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --manifest-path "$ROOT/Cargo.toml" -p openuu-core --lib --release --target "$T"
+            done
+            mkdir -p "$ROOT/target/release"
+            lipo -create \
+              "$ROOT/target/aarch64-apple-darwin/release/libopenuu_core.a" \
+              "$ROOT/target/x86_64-apple-darwin/release/libopenuu_core.a" \
+              -output "$ROOT/target/release/libopenuu_core.a"
+            echo "libopenuu_core.a -> target/release (arm64 + x86_64)"
+          fi
+
+schemes:
+  OpenUU:
+    build:
+      targets:
+        OpenUU: all
+    run:
+      config: Debug
+      environmentVariables:
+        RUST_LOG: debug
+    archive:
+      config: Release
