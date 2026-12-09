@@ -15,6 +15,9 @@ apps/windows/.vs/
 apps/windows/**/bin/
 apps/windows/**/obj/
 .DS_Store
+# xcodegen 生成的调试工程，用 scripts/open-xcode.sh 重新生成即可
+apps/macos/OpenUU.xcodeproj/
+*.xcodeproj/
 *.xcworkspace
 xcuserdata/
 **/xcuserdata/
