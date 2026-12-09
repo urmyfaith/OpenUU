@@ -18,11 +18,20 @@ echo "==> 1/3 Building openuu-core (Rust release staticlib)..."
 MACOS_ARCH="${MACOS_ARCH:-all}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
+# Cargo must reach crates.io unless the dependency cache is already complete.
+# Only go offline when explicitly asked (air-gapped or pre-warmed builds):
+#   OPENUU_CARGO_OFFLINE=1 ./scripts/build-macos.sh
+CARGO_OFFLINE_FLAG=""
+if [ "${OPENUU_CARGO_OFFLINE:-0}" = "1" ]; then
+  CARGO_OFFLINE_FLAG="--offline"
+  echo "    (cargo --offline requested; requires a pre-populated ~/.cargo registry)"
+fi
+
 mkdir -p "$ROOT_DIR/target/release"
 case "$MACOS_ARCH" in
   all)
-    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target aarch64-apple-darwin --offline
-    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target x86_64-apple-darwin --offline
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target aarch64-apple-darwin ${CARGO_OFFLINE_FLAG}
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target x86_64-apple-darwin ${CARGO_OFFLINE_FLAG}
     lipo -create \
       "$ROOT_DIR/target/aarch64-apple-darwin/release/libopenuu_core.a" \
       "$ROOT_DIR/target/x86_64-apple-darwin/release/libopenuu_core.a" \
@@ -30,12 +39,12 @@ case "$MACOS_ARCH" in
     BUILD_ARCHS=("arm64" "x86_64")
     ;;
   arm64)
-    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target aarch64-apple-darwin --offline
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target aarch64-apple-darwin ${CARGO_OFFLINE_FLAG}
     cp "$ROOT_DIR/target/aarch64-apple-darwin/release/libopenuu_core.a" "$ROOT_DIR/target/release/libopenuu_core.a"
     BUILD_ARCHS=("arm64")
     ;;
   x86_64)
-    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target x86_64-apple-darwin --offline
+    cargo build --manifest-path "$ROOT_DIR/Cargo.toml" -p openuu-core --release --target x86_64-apple-darwin ${CARGO_OFFLINE_FLAG}
     cp "$ROOT_DIR/target/x86_64-apple-darwin/release/libopenuu_core.a" "$ROOT_DIR/target/release/libopenuu_core.a"
     BUILD_ARCHS=("x86_64")
     ;;
